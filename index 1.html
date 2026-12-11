@@ -1,0 +1,1261 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SENTINEL-AI | Sistema de Seguridad CCTV con Reconocimiento Facial y Objetos</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Fuentes Google: Inter y JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+
+  <!-- Iconos Lucide -->
+  <script src="https://unpkg.com/lucide@0.344.0/dist/umd/lucide.min.js"></script>
+
+  <!-- face-api.js para detección facial rápida en navegador -->
+  <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>
+
+  <!-- TensorFlow.js y COCO-SSD para detección de objetos alrededor -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    /* Estilo sutil de líneas de escaneo CCTV */
+    .cctv-scanlines {
+      background: linear-gradient(
+        rgba(18, 16, 16, 0) 50%, 
+        rgba(0, 0, 0, 0.22) 50%
+      );
+      background-size: 100% 4px;
+    }
+
+    /* Scrollbar personalizado para el panel de 10 capturas */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0f172a;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #475569;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col font-sans selection:bg-emerald-500/30">
+
+  <!-- BARRA SUPERIOR DE TELEMETRÍA Y ESTADO -->
+  <header class="bg-slate-900/90 backdrop-blur-md border-b border-slate-800 sticky top-0 z-30">
+    <div class="max-w-[1600px] mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      
+      <!-- Identidad del Sistema -->
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-inner">
+          <i data-lucide="shield-check" class="w-6 h-6"></i>
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="font-bold text-base sm:text-lg tracking-tight text-white">SENTINEL-AI</h1>
+            <span class="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-slate-800 text-emerald-400 border border-slate-700">CCTV v2.5</span>
+          </div>
+          <p class="text-xs text-slate-400 hidden sm:block">Vigilancia Biométrica Multi-Rostro &amp; Escáner de Objetos</p>
+        </div>
+      </div>
+
+      <!-- Indicadores Rápidos de Estado -->
+      <div class="flex items-center gap-3 sm:gap-5">
+        <!-- Estado de Modelos IA -->
+        <div id="aiStatusBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-mono">
+          <span class="w-2 h-2 rounded-full bg-amber-400 animate-ping"></span>
+          <span>Cargando IA...</span>
+        </div>
+
+        <!-- Estado de Cámara / Grabación -->
+        <div id="recStatusBadge" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 text-xs font-mono">
+          <span id="recDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+          <span id="recText">CÁMARA INACTIVA</span>
+        </div>
+
+        <!-- Reloj del Sistema -->
+        <div class="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 font-mono text-xs">
+          <i data-lucide="clock" class="w-3.5 h-3.5 text-slate-400"></i>
+          <span id="systemClock">--:--:--</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- CONTENIDO PRINCIPAL -->
+  <main class="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
+
+    <!-- COLUMNA IZQUIERDA (8 cols): MONITOR DE CÁMARA + MÉTRICAS -->
+    <section class="lg:col-span-8 flex flex-col gap-4">
+
+      <!-- Barra de Control de Cámara y Escáner de Objetos -->
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3 shadow-lg">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <!-- Botón Encender Cámara -->
+          <button id="btnStart" disabled class="flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-white shadow-lg shadow-emerald-950/50 transition-all cursor-pointer">
+            <i data-lucide="video" class="w-4 h-4"></i>
+            <span>Iniciar Vigilancia</span>
+          </button>
+
+          <!-- Botón Detener Cámara -->
+          <button id="btnStop" disabled class="flex items-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm bg-rose-600/90 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white transition-all cursor-pointer">
+            <i data-lucide="video-off" class="w-4 h-4"></i>
+            <span>Detener</span>
+          </button>
+
+          <!-- Botón Captura Manual -->
+          <button id="btnManualCapture" disabled class="flex items-center gap-2 px-3.5 py-2.5 rounded-xl font-medium text-sm bg-slate-800 hover:bg-slate-700 border border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 transition-all cursor-pointer" title="Tomar fotografía instantánea ahora">
+            <i data-lucide="camera" class="w-4 h-4 text-sky-400"></i>
+            <span class="hidden sm:inline">Capturar Ahora</span>
+          </button>
+
+          <!-- Interruptor Independiente: Escáner de Objetos (COCO-SSD) -->
+          <button id="btnToggleObjectScanner" type="button" role="switch" aria-checked="false" class="flex items-center gap-2.5 px-3.5 py-2 rounded-xl font-medium text-xs sm:text-sm bg-slate-950 hover:bg-slate-800/90 border border-slate-700 text-slate-300 transition-all cursor-pointer select-none" title="Activar o desactivar detección automática de objetos">
+            <i data-lucide="box" id="objScannerIcon" class="w-4 h-4 text-slate-400 transition-colors"></i>
+            <div class="flex flex-col text-left leading-tight">
+              <span class="text-[11px] font-mono font-bold tracking-wide" id="objScannerLabel">OBJETOS: OFF</span>
+              <span class="text-[9px] font-mono text-slate-500" id="objScannerSub">COCO-SSD Standby</span>
+            </div>
+            <!-- Switch visual -->
+            <span id="objSwitchTrack" class="ml-1 w-8 h-4.5 bg-slate-800 border border-slate-600 rounded-full p-0.5 flex items-center transition-colors">
+              <span id="objSwitchThumb" class="w-3.5 h-3.5 rounded-full bg-slate-400 transition-transform duration-200 translate-x-0"></span>
+            </span>
+          </button>
+        </div>
+
+        <!-- Selector de Cámara -->
+        <div class="flex items-center gap-2 w-full sm:w-auto">
+          <i data-lucide="switch-camera" class="w-4 h-4 text-slate-400 shrink-0"></i>
+          <select id="cameraSelect" class="w-full sm:w-52 bg-slate-950 border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2 focus:outline-none focus:border-emerald-500">
+            <option value="">Cámara predeterminada</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Visor Principal de Video + Overlay Canvas -->
+      <div class="relative bg-black rounded-2xl border border-slate-800 overflow-hidden shadow-2xl aspect-video flex items-center justify-center group">
+        
+        <!-- Elemento de Video -->
+        <video id="videoElement" autoplay muted playsinline class="w-full h-full object-contain"></video>
+
+        <!-- Canvas Superpuesto para Enmarcar Rostros y Objetos -->
+        <canvas id="overlayCanvas" class="absolute inset-0 w-full h-full pointer-events-none"></canvas>
+
+        <!-- Efecto Visual de Flash al Capturar -->
+        <div id="captureFlash" class="absolute inset-0 bg-white opacity-0 pointer-events-none transition-opacity duration-150"></div>
+
+        <!-- Capa de Scanlines Sutiles -->
+        <div class="absolute inset-0 cctv-scanlines pointer-events-none opacity-35"></div>
+
+        <!-- HUD Superior dentro del Video -->
+        <div class="absolute top-3 left-3 right-3 flex items-start justify-between pointer-events-none">
+          <div class="bg-slate-950/75 backdrop-blur-sm border border-slate-800 px-3 py-1.5 rounded-lg flex items-center gap-2">
+            <span class="font-mono text-xs font-bold text-emerald-400">CAM-01</span>
+            <span class="text-slate-600">|</span>
+            <span id="resolutionLabel" class="font-mono text-[11px] text-slate-300">STANDBY</span>
+          </div>
+
+          <!-- Alerta de Múltiples Personas (> 2 personas) -->
+          <div id="multiPersonAlert" class="hidden bg-amber-500/95 text-slate-950 px-3.5 py-1.5 rounded-lg font-mono text-xs font-bold flex items-center gap-2 shadow-lg animate-pulse">
+            <i data-lucide="users" class="w-4 h-4"></i>
+            <span>ALERTA: MÚLTIPLES SUJETOS ENCUADRADOS (&gt;2)</span>
+          </div>
+        </div>
+
+        <!-- HUD Inferior dentro del Video -->
+        <div class="absolute bottom-3 left-3 right-3 flex items-end justify-between gap-2 pointer-events-none">
+          <div class="bg-slate-950/75 backdrop-blur-sm border border-slate-800 px-2.5 py-1 rounded-lg text-[11px] font-mono text-slate-300 flex items-center gap-2">
+            <span>IA: <span class="text-emerald-400">TinyFace</span><span id="hudObjectBadge" class="hidden text-cyan-400"> + COCO-SSD</span></span>
+            <span>•</span>
+            <span>FPS: <span id="fpsCounter">0</span></span>
+          </div>
+          <div id="hudTimestamp" class="bg-slate-950/75 backdrop-blur-sm border border-slate-800 px-2.5 py-1 rounded-lg text-[11px] font-mono text-slate-300">
+            00:00:00
+          </div>
+        </div>
+
+        <!-- Pantalla de Espera cuando la cámara está apagada -->
+        <div id="offlinePlaceholder" class="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-6 text-center z-10">
+          <div class="w-16 h-16 rounded-2xl bg-slate-900 border border-slate-800 flex items-center justify-center text-slate-500 mb-4">
+            <i data-lucide="scan-face" class="w-8 h-8"></i>
+          </div>
+          <h2 class="text-lg font-semibold text-slate-200">Monitor de Vigilancia en Espera</h2>
+          <p class="text-sm text-slate-400 max-w-md mt-1">
+            Presiona <strong class="text-emerald-400">"Iniciar Vigilancia"</strong> para activar la cámara. El sistema enmarcará todos los rostros detectados y guardará capturas automáticas cada 15 segundos.
+          </p>
+        </div>
+      </div>
+
+      <!-- Tarjetas de Métricas en Tiempo Real -->
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+        
+        <!-- Tarjeta 1: Conteo de Personas en Pantalla -->
+        <div id="faceCounterCard" class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between transition-colors">
+          <div>
+            <p class="text-xs font-medium text-slate-400 uppercase tracking-wider">Personas en Pantalla</p>
+            <div class="flex items-baseline gap-2 mt-1">
+              <span id="liveFaceCount" class="text-3xl font-bold font-mono text-white">0</span>
+              <span id="faceStatusLabel" class="text-xs font-medium text-slate-500">Sin detección</span>
+            </div>
+          </div>
+          <div id="faceCounterIconBg" class="w-12 h-12 rounded-xl bg-slate-800 flex items-center justify-center text-slate-400">
+            <i data-lucide="users" class="w-6 h-6"></i>
+          </div>
+        </div>
+
+        <!-- Tarjeta 2: Temporizador de Captura cada 15s -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <p class="text-xs font-medium text-slate-400 uppercase tracking-wider">Próxima Captura (15s)</p>
+            <span id="timerCountdownText" class="font-mono text-sm font-bold text-emerald-400">15s</span>
+          </div>
+          <div class="mt-3">
+            <div class="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+              <div id="timerProgressBar" class="h-full bg-emerald-500 transition-all duration-300 rounded-full" style="width: 0%"></div>
+            </div>
+            <p id="timerHelperText" class="text-[11px] text-slate-500 mt-1.5">Esperando rostro activo...</p>
+          </div>
+        </div>
+
+        <!-- Tarjeta 3: Estadística de Sesión / Pico Máximo -->
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between">
+          <div>
+            <p class="text-xs font-medium text-slate-400 uppercase tracking-wider">Pico Máximo / Total</p>
+            <div class="flex items-baseline gap-3 mt-1">
+              <div>
+                <span id="peakFaceCount" class="text-2xl font-bold font-mono text-sky-400">0</span>
+                <span class="text-[11px] text-slate-400">máx.</span>
+              </div>
+              <span class="text-slate-700">|</span>
+              <div>
+                <span id="totalCapturedCount" class="text-2xl font-bold font-mono text-slate-200">0</span>
+                <span class="text-[11px] text-slate-400">capturas</span>
+              </div>
+            </div>
+          </div>
+          <div class="w-12 h-12 rounded-xl bg-sky-500/10 border border-sky-500/20 flex items-center justify-center text-sky-400">
+            <i data-lucide="activity" class="w-6 h-6"></i>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- COLUMNA DERECHA (4 cols): LISTADO CIRCULAR DE 10 CAPTURAS (FIFO) -->
+    <aside class="lg:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl flex flex-col overflow-hidden shadow-xl max-h-[calc(100vh-6.5rem)]">
+      
+      <!-- Encabezado del Historial Circular -->
+      <div class="p-4 border-b border-slate-800 bg-slate-900/95 flex items-center justify-between gap-2">
+        <div>
+          <div class="flex items-center gap-2">
+            <i data-lucide="history" class="w-4 h-4 text-emerald-400"></i>
+            <h2 class="font-semibold text-sm text-white">Capturas Recientes (Cola Circular)</h2>
+          </div>
+          <p class="text-xs text-slate-400 mt-0.5">
+            Capacidad: <span id="bufferCounterBadge" class="font-mono text-emerald-400 font-semibold">0 / 10</span> • Reciclaje automático FIFO
+          </p>
+        </div>
+
+        <button id="btnClearHistory" class="p-2 rounded-xl bg-slate-800 hover:bg-rose-500/20 hover:text-rose-400 text-slate-400 border border-slate-700 transition-colors cursor-pointer" title="Limpiar historial de capturas">
+          <i data-lucide="trash-2" class="w-4 h-4"></i>
+        </button>
+      </div>
+
+      <!-- Listado de Capturas -->
+      <div id="capturesList" class="flex-1 overflow-y-auto p-3 space-y-2.5">
+        <!-- Estado Vacío Inicial -->
+        <div id="emptyCapturesState" class="h-full min-h-[260px] flex flex-col items-center justify-center text-center p-6 border-2 border-dashed border-slate-800 rounded-xl">
+          <i data-lucide="image-plus" class="w-10 h-10 text-slate-600 mb-2"></i>
+          <p class="text-sm font-medium text-slate-300">Sin evidencias capturadas aún</p>
+          <p class="text-xs text-slate-500 mt-1 max-w-xs">
+            Cuando el sistema detecte rostros (cada 15s) o detecte objetos con el escáner activo, las imágenes aparecerán aquí hasta un límite de 10.
+          </p>
+        </div>
+      </div>
+
+      <!-- Pie del Panel -->
+      <div class="px-4 py-2.5 bg-slate-950 border-t border-slate-800 text-[11px] font-mono text-slate-400 flex items-center justify-between">
+        <span>MODO: BUFFER CIRCULAR (MAX 10)</span>
+        <span id="recycleStatusText" class="text-slate-500">10 slots disponibles</span>
+      </div>
+    </aside>
+
+  </main>
+
+  <!-- MODAL PARA VER Y DESCARGAR CAPTURA EN TAMAÑO COMPLETO -->
+  <div id="imageModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+    <div class="bg-slate-900 border border-slate-700 rounded-2xl max-w-3xl w-full overflow-hidden shadow-2xl">
+      <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <span id="modalSlotBadge" class="font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">SLOT #1</span>
+          <div>
+            <h3 id="modalTitle" class="text-sm font-semibold text-white">Detalle de Captura</h3>
+            <p id="modalSubtitle" class="text-xs font-mono text-slate-400">--</p>
+          </div>
+        </div>
+        <button id="btnCloseModal" class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5"></i>
+        </button>
+      </div>
+
+      <div class="bg-black flex items-center justify-center p-2 max-h-[70vh] overflow-auto">
+        <img id="modalImage" src="" alt="Evidencia ampliada" class="max-w-full max-h-[66vh] rounded-lg object-contain">
+      </div>
+
+      <div class="px-4 py-3 bg-slate-950 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div id="modalMetaInfo" class="text-xs font-mono text-slate-400">
+          Sujetos detectados: <strong class="text-white">0</strong>
+        </div>
+        <div class="flex items-center gap-2">
+          <a id="btnDownloadImage" href="#" download="captura_seguridad.jpg" class="flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition-colors">
+            <i data-lucide="download" class="w-4 h-4"></i>
+            <span>Descargar Evidencia JPG</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CONTENEDOR DE NOTIFICACIONES TOAST -->
+  <div id="toastContainer" class="fixed bottom-4 left-4 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- LÓGICA DE DETECCIÓN FACIAL, DETECCIÓN DE OBJETOS Y BUFFER CIRCULAR -->
+  <script>
+    // Inicializar iconos Lucide de forma segura
+    if (window.lucide) {
+      window.lucide.createIcons();
+    }
+
+    /**
+     * CONFIGURACIÓN Y ESTADO GLOBAL DEL SISTEMA
+     */
+    const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/model/';
+    const MAX_CAPTURES = 10;              // Capacidad máxima de la cola circular (FIFO)
+    const CAPTURE_INTERVAL_SEC = 15;      // Intervalo de captura automática facial en segundos
+    const OBJECT_CAPTURE_COOLDOWN = 3500; // Enfriamiento de 3.5s para evitar saturación al detectar objetos
+
+    // Diccionario de traducción COCO-SSD (Inglés -> Español)
+    const COCO_ES = {
+      bicycle: 'Bicicleta', car: 'Automóvil', motorcycle: 'Motocicleta', airplane: 'Avión',
+      bus: 'Autobús', train: 'Tren', truck: 'Camión', boat: 'Barco', traffic_light: 'Semáforo',
+      bench: 'Banca', bird: 'Ave', cat: 'Gato', dog: 'Perro', horse: 'Caballo',
+      backpack: 'Mochila', umbrella: 'Paraguas', handbag: 'Bolso de mano', tie: 'Corbata',
+      suitcase: 'Maleta', frisbee: 'Frisbee', sports_ball: 'Pelota', kite: 'Cometa',
+      baseball_bat: 'Bate', skateboard: 'Patineta', surfboard: 'Tabla de surf',
+      tennis_racket: 'Raqueta', bottle: 'Botella', wine_glass: 'Copa', cup: 'Taza / Vaso',
+      fork: 'Tenedor', knife: 'Cuchillo', spoon: 'Cuchara', bowl: 'Tazón',
+      banana: 'Plátano', apple: 'Manzana', sandwich: 'Sándwich', orange: 'Naranja',
+      broccoli: 'Brócoli', carrot: 'Zanahoria', hot_dog: 'Hot Dog', pizza: 'Pizza',
+      donut: 'Dona', cake: 'Pastel', chair: 'Silla', couch: 'Sofá',
+      potted_plant: 'Planta / Maceta', bed: 'Cama', dining_table: 'Mesa', toilet: 'Sanitario',
+      tv: 'Monitor / TV', laptop: 'Laptop', mouse: 'Ratón (PC)', remote: 'Control Remoto',
+      keyboard: 'Teclado', cell_phone: 'Teléfono Celular', microwave: 'Microondas',
+      oven: 'Horno', toaster: 'Tostador', sink: 'Lavabo', refrigerator: 'Refrigerador',
+      book: 'Libro', clock: 'Reloj', vase: 'Florero', scissors: 'Tijeras',
+      teddy_bear: 'Peluche', hair_drier: 'Secadora', toothbrush: 'Cepillo dental'
+    };
+
+    function translateObjectClass(rawClass) {
+      const normalized = rawClass.toLowerCase().replace(/\s+/g, '_');
+      return COCO_ES[normalized] || rawClass.toUpperCase();
+    }
+
+    const state = {
+      modelsLoaded: false,
+      objectModel: null,
+      objectModelLoading: false,
+      objectScannerEnabled: false, // APAGADO por defecto
+      lastObjectCaptureTime: 0,
+      lastDetectedObjectSignature: '',
+      currentObjects: [],
+      isRunning: false,
+      stream: null,
+      detectionLoopId: null,
+      timerIntervalId: null,
+      secondsElapsed: 0,
+      currentFaceCount: 0,
+      peakFaceCount: 0,
+      totalCapturesTaken: 0,
+      captures: [], // Array FIFO de máximo 10 elementos (índice 0 = más reciente)
+      lastFrameTime: performance.now(),
+      fps: 0
+    };
+
+    // Referencias al DOM
+    const dom = {
+      video: document.getElementById('videoElement'),
+      canvas: document.getElementById('overlayCanvas'),
+      btnStart: document.getElementById('btnStart'),
+      btnStop: document.getElementById('btnStop'),
+      btnManualCapture: document.getElementById('btnManualCapture'),
+      btnToggleObjectScanner: document.getElementById('btnToggleObjectScanner'),
+      objScannerIcon: document.getElementById('objScannerIcon'),
+      objScannerLabel: document.getElementById('objScannerLabel'),
+      objScannerSub: document.getElementById('objScannerSub'),
+      objSwitchTrack: document.getElementById('objSwitchTrack'),
+      objSwitchThumb: document.getElementById('objSwitchThumb'),
+      hudObjectBadge: document.getElementById('hudObjectBadge'),
+      btnClearHistory: document.getElementById('btnClearHistory'),
+      cameraSelect: document.getElementById('cameraSelect'),
+      aiStatusBadge: document.getElementById('aiStatusBadge'),
+      recStatusBadge: document.getElementById('recStatusBadge'),
+      recDot: document.getElementById('recDot'),
+      recText: document.getElementById('recText'),
+      systemClock: document.getElementById('systemClock'),
+      hudTimestamp: document.getElementById('hudTimestamp'),
+      resolutionLabel: document.getElementById('resolutionLabel'),
+      fpsCounter: document.getElementById('fpsCounter'),
+      multiPersonAlert: document.getElementById('multiPersonAlert'),
+      offlinePlaceholder: document.getElementById('offlinePlaceholder'),
+      captureFlash: document.getElementById('captureFlash'),
+      // Métricas
+      faceCounterCard: document.getElementById('faceCounterCard'),
+      faceCounterIconBg: document.getElementById('faceCounterIconBg'),
+      liveFaceCount: document.getElementById('liveFaceCount'),
+      faceStatusLabel: document.getElementById('faceStatusLabel'),
+      timerCountdownText: document.getElementById('timerCountdownText'),
+      timerProgressBar: document.getElementById('timerProgressBar'),
+      timerHelperText: document.getElementById('timerHelperText'),
+      peakFaceCount: document.getElementById('peakFaceCount'),
+      totalCapturedCount: document.getElementById('totalCapturedCount'),
+      // Lista Circular
+      capturesList: document.getElementById('capturesList'),
+      emptyCapturesState: document.getElementById('emptyCapturesState'),
+      bufferCounterBadge: document.getElementById('bufferCounterBadge'),
+      recycleStatusText: document.getElementById('recycleStatusText'),
+      // Modal
+      imageModal: document.getElementById('imageModal'),
+      modalSlotBadge: document.getElementById('modalSlotBadge'),
+      modalTitle: document.getElementById('modalTitle'),
+      modalSubtitle: document.getElementById('modalSubtitle'),
+      modalImage: document.getElementById('modalImage'),
+      modalMetaInfo: document.getElementById('modalMetaInfo'),
+      btnDownloadImage: document.getElementById('btnDownloadImage'),
+      btnCloseModal: document.getElementById('btnCloseModal'),
+      toastContainer: document.getElementById('toastContainer')
+    };
+
+    /**
+     * CONTROL DEL INTERRUPTOR DE ESCÁNER DE OBJETOS (COCO-SSD)
+     */
+    async function toggleObjectScanner() {
+      // Si estaba encendido, apagar inmediatamente
+      if (state.objectScannerEnabled) {
+        state.objectScannerEnabled = false;
+        state.currentObjects = [];
+        state.lastDetectedObjectSignature = '';
+        updateObjectToggleUI('off');
+        showToast('Escáner de objetos (COCO-SSD) desactivado.', 'info');
+        return;
+      }
+
+      // Evitar múltiples clics mientras carga el modelo
+      if (state.objectModelLoading) return;
+
+      // Verificar disponibilidad de la librería cocoSsd
+      if (typeof window.cocoSsd === 'undefined') {
+        showToast('La librería COCO-SSD aún no está disponible. Verifica tu conexión.', 'error');
+        return;
+      }
+
+      // Si el modelo COCO-SSD aún no está cargado en memoria, descargarlo ahora bajo demanda
+      if (!state.objectModel) {
+        state.objectModelLoading = true;
+        updateObjectToggleUI('loading');
+        showToast('Cargando red neuronal COCO-SSD para detección de objetos...', 'info');
+
+        try {
+          state.objectModel = await window.cocoSsd.load({ base: 'lite_mobilenet_v2' });
+          state.objectModelLoading = false;
+        } catch (err) {
+          console.error('Error cargando COCO-SSD:', err);
+          state.objectModelLoading = false;
+          updateObjectToggleUI('off');
+          showToast('Error al cargar el modelo de objetos COCO-SSD.', 'error');
+          return;
+        }
+      }
+
+      // Activar escáner
+      state.objectScannerEnabled = true;
+      state.lastObjectCaptureTime = 0; // Permitir captura inmediata al detectar el primer objeto
+      state.lastDetectedObjectSignature = '';
+      updateObjectToggleUI('on');
+      showToast(
+        state.isRunning 
+          ? 'Escáner de objetos ACTIVADO. Capturará automáticamente al detectar elementos.' 
+          : 'Escáner de objetos listo. Inicie la cámara para escanear.',
+        'success'
+      );
+    }
+
+    function updateObjectToggleUI(mode) {
+      if (mode === 'loading') {
+        dom.btnToggleObjectScanner.setAttribute('aria-checked', 'false');
+        dom.btnToggleObjectScanner.className = 'flex items-center gap-2.5 px-3.5 py-2 rounded-xl font-medium text-xs sm:text-sm bg-amber-950/50 border border-amber-500/50 text-amber-200 transition-all cursor-wait select-none';
+        dom.objScannerIcon.className = 'w-4 h-4 text-amber-400 animate-spin';
+        dom.objScannerLabel.textContent = 'CARGANDO IA...';
+        dom.objScannerSub.textContent = 'Descargando COCO-SSD';
+        dom.hudObjectBadge.classList.add('hidden');
+      } else if (mode === 'on') {
+        dom.btnToggleObjectScanner.setAttribute('aria-checked', 'true');
+        dom.btnToggleObjectScanner.className = 'flex items-center gap-2.5 px-3.5 py-2 rounded-xl font-medium text-xs sm:text-sm bg-cyan-950/70 hover:bg-cyan-900/70 border border-cyan-500/70 text-cyan-200 shadow-lg shadow-cyan-950/40 transition-all cursor-pointer select-none';
+        dom.objScannerIcon.className = 'w-4 h-4 text-cyan-400';
+        dom.objScannerLabel.textContent = 'OBJETOS: ON';
+        dom.objScannerLabel.className = 'text-[11px] font-mono font-bold tracking-wide text-cyan-300';
+        dom.objScannerSub.textContent = 'Auto-captura activa';
+        dom.objScannerSub.className = 'text-[9px] font-mono text-cyan-400/80';
+        dom.objSwitchTrack.className = 'ml-1 w-8 h-4.5 bg-cyan-500/30 border border-cyan-400 rounded-full p-0.5 flex items-center transition-colors';
+        dom.objSwitchThumb.className = 'w-3.5 h-3.5 rounded-full bg-cyan-300 transition-transform duration-200 translate-x-3.5';
+        dom.hudObjectBadge.classList.remove('hidden');
+      } else {
+        dom.btnToggleObjectScanner.setAttribute('aria-checked', 'false');
+        dom.btnToggleObjectScanner.className = 'flex items-center gap-2.5 px-3.5 py-2 rounded-xl font-medium text-xs sm:text-sm bg-slate-950 hover:bg-slate-800/90 border border-slate-700 text-slate-300 transition-all cursor-pointer select-none';
+        dom.objScannerIcon.className = 'w-4 h-4 text-slate-400 transition-colors';
+        dom.objScannerLabel.textContent = 'OBJETOS: OFF';
+        dom.objScannerLabel.className = 'text-[11px] font-mono font-bold tracking-wide text-slate-300';
+        dom.objScannerSub.textContent = 'COCO-SSD Standby';
+        dom.objScannerSub.className = 'text-[9px] font-mono text-slate-500';
+        dom.objSwitchTrack.className = 'ml-1 w-8 h-4.5 bg-slate-800 border border-slate-600 rounded-full p-0.5 flex items-center transition-colors';
+        dom.objSwitchThumb.className = 'w-3.5 h-3.5 rounded-full bg-slate-400 transition-transform duration-200 translate-x-0';
+        dom.hudObjectBadge.classList.add('hidden');
+      }
+    }
+
+    /**
+     * UTILIDADES DE INTERFAZ Y RELOJ
+     */
+    function updateClock() {
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString('es-MX', { hour12: false });
+      const dateStr = now.toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      dom.systemClock.textContent = `${dateStr} ${timeStr}`;
+      dom.hudTimestamp.textContent = `${dateStr} • ${timeStr}`;
+    }
+    setInterval(updateClock, 1000);
+    updateClock();
+
+    function showToast(message, type = 'info') {
+      const colors = {
+        info: 'bg-slate-800 border-slate-700 text-slate-200',
+        success: 'bg-emerald-950/90 border-emerald-500/40 text-emerald-200',
+        warning: 'bg-amber-950/90 border-amber-500/40 text-amber-200',
+        error: 'bg-rose-950/90 border-rose-500/40 text-rose-200'
+      };
+      const toast = document.createElement('div');
+      toast.className = `px-3.5 py-2.5 rounded-xl border text-xs font-medium shadow-xl backdrop-blur-md transition-all duration-300 ${colors[type] || colors.info}`;
+      toast.textContent = message;
+      dom.toastContainer.appendChild(toast);
+
+      setTimeout(() => {
+        toast.classList.add('opacity-0', 'translate-y-2');
+        setTimeout(() => toast.remove(), 300);
+      }, 3200);
+    }
+
+    /**
+     * 1. INICIALIZACIÓN DE MODELOS DE RECONOCIMIENTO FACIAL
+     */
+    async function initFaceModels() {
+      try {
+        if (typeof window.faceapi === 'undefined') {
+          throw new Error('No se pudo cargar la librería face-api.js desde el CDN.');
+        }
+
+        await window.faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+        state.modelsLoaded = true;
+
+        dom.aiStatusBadge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-mono';
+        dom.aiStatusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-400"></span><span>IA FACIAL LISTA</span>`;
+
+        dom.btnStart.disabled = false;
+        await populateCameraDevices();
+        showToast('Motor de reconocimiento facial listo para operar.', 'success');
+      } catch (error) {
+        console.error('Error cargando modelos de IA:', error);
+        dom.aiStatusBadge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-mono';
+        dom.aiStatusBadge.innerHTML = `<span class="w-2 h-2 rounded-full bg-rose-500"></span><span>ERROR DE IA</span>`;
+        showToast('No se pudieron cargar los modelos de IA. Verifica tu conexión a internet.', 'error');
+      }
+    }
+
+    /**
+     * Lista las cámaras disponibles en la computadora
+     */
+    async function populateCameraDevices() {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoDevices = devices.filter(device => device.kind === 'videoinput');
+
+        dom.cameraSelect.innerHTML = '';
+        if (videoDevices.length === 0) {
+          dom.cameraSelect.innerHTML = '<option value="">Sin cámaras detectadas</option>';
+          return;
+        }
+
+        videoDevices.forEach((device, idx) => {
+          const option = document.createElement('option');
+          option.value = device.deviceId;
+          option.textContent = device.label || `Cámara Web #${idx + 1}`;
+          dom.cameraSelect.appendChild(option);
+        });
+      } catch (e) {
+        console.warn('No se pudieron enumerar dispositivos:', e);
+      }
+    }
+
+    /**
+     * 2. CONTROL DE CÁMARA (INICIAR / DETENER)
+     */
+    async function startSurveillance() {
+      if (!state.modelsLoaded || state.isRunning) return;
+
+      try {
+        const selectedDeviceId = dom.cameraSelect.value;
+        const constraints = {
+          video: selectedDeviceId
+            ? { deviceId: { exact: selectedDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+            : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        };
+
+        state.stream = await navigator.mediaDevices.getUserMedia(constraints);
+        dom.video.srcObject = state.stream;
+
+        await new Promise((resolve) => {
+          dom.video.onloadedmetadata = () => {
+            dom.video.play();
+            resolve();
+          };
+        });
+
+        await populateCameraDevices();
+        if (selectedDeviceId) dom.cameraSelect.value = selectedDeviceId;
+
+        state.isRunning = true;
+        updateSystemStatusUI(true);
+
+        dom.resolutionLabel.textContent = `${dom.video.videoWidth}x${dom.video.videoHeight} HD`;
+
+        startDetectionLoop();
+        startAutoCaptureTimer();
+
+        showToast('Vigilancia iniciada. Escaneando rostros en tiempo real...', 'success');
+      } catch (err) {
+        console.error('Error al acceder a la cámara:', err);
+        showToast('Acceso a cámara denegado o dispositivo ocupado.', 'error');
+      }
+    }
+
+    function stopSurveillance() {
+      state.isRunning = false;
+
+      if (state.detectionLoopId) {
+        cancelAnimationFrame(state.detectionLoopId);
+        state.detectionLoopId = null;
+      }
+
+      if (state.timerIntervalId) {
+        clearInterval(state.timerIntervalId);
+        state.timerIntervalId = null;
+      }
+
+      if (state.stream) {
+        state.stream.getTracks().forEach(track => track.stop());
+        state.stream = null;
+      }
+
+      const ctx = dom.canvas.getContext('2d');
+      ctx.clearRect(0, 0, dom.canvas.width, dom.canvas.height);
+
+      dom.video.srcObject = null;
+      state.currentObjects = [];
+      state.lastDetectedObjectSignature = '';
+      updateSystemStatusUI(false);
+      updateFaceMetrics(0);
+      resetTimerUI();
+      showToast('Sistema de vigilancia detenido.', 'info');
+    }
+
+    function updateSystemStatusUI(active) {
+      dom.btnStart.disabled = active;
+      dom.btnStop.disabled = !active;
+      dom.btnManualCapture.disabled = !active;
+
+      if (active) {
+        dom.offlinePlaceholder.classList.add('hidden');
+        dom.recStatusBadge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-mono';
+        dom.recDot.className = 'w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping';
+        dom.recText.textContent = 'VIGILANCIA ACTIVA - REC';
+      } else {
+        dom.offlinePlaceholder.classList.remove('hidden');
+        dom.recStatusBadge.className = 'flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 text-xs font-mono';
+        dom.recDot.className = 'w-2.5 h-2.5 rounded-full bg-slate-500';
+        dom.recText.textContent = 'CÁMARA INACTIVA';
+        dom.resolutionLabel.textContent = 'STANDBY';
+        dom.fpsCounter.textContent = '0';
+        dom.multiPersonAlert.classList.add('hidden');
+      }
+    }
+
+    /**
+     * 3. BUCLE DE DETECCIÓN MULTI-ROSTRO Y OBJETOS (COCO-SSD) EN CANVAS
+     */
+    async function startDetectionLoop() {
+      const detectorOptions = new window.faceapi.TinyFaceDetectorOptions({
+        inputSize: 320,       // Equilibrio óptimo entre velocidad y detección de múltiples rostros
+        scoreThreshold: 0.45  // Sensibilidad alta para detectar varios sujetos incluso a distancia media
+      });
+
+      let frameCounter = 0;
+
+      async function detectFrame() {
+        if (!state.isRunning) return;
+
+        // Calcular FPS
+        const now = performance.now();
+        const delta = now - state.lastFrameTime;
+        if (delta >= 500) {
+          state.fps = Math.round(1000 / Math.max(delta, 16));
+          dom.fpsCounter.textContent = Math.min(state.fps, 60);
+          state.lastFrameTime = now;
+        }
+
+        if (dom.video.readyState === 4) {
+          const videoWidth = dom.video.videoWidth;
+          const videoHeight = dom.video.videoHeight;
+
+          if (dom.canvas.width !== videoWidth || dom.canvas.height !== videoHeight) {
+            dom.canvas.width = videoWidth;
+            dom.canvas.height = videoHeight;
+          }
+
+          // A) Ejecutar detección de todos los rostros en el cuadro actual
+          const detections = await window.faceapi.detectAllFaces(dom.video, detectorOptions);
+          detections.sort((a, b) => a.box.x - b.box.x);
+
+          const count = detections.length;
+          updateFaceMetrics(count);
+
+          // B) Ejecutar detección de objetos SOLO si el usuario activó el interruptor
+          if (state.objectScannerEnabled && state.objectModel) {
+            // Ejecutar inferencia de objetos cada 2 frames para mantener fluidez de video
+            if (frameCounter % 2 === 0) {
+              const rawPredictions = await state.objectModel.detect(dom.video, 10, 0.52);
+              // Excluir 'person' para no duplicar con el reconocimiento facial
+              state.currentObjects = rawPredictions.filter(p => p.class !== 'person');
+            }
+          } else {
+            state.currentObjects = [];
+          }
+
+          // Dibujar tanto rostros como objetos en el HUD
+          drawTacticalDetections(detections, state.currentObjects);
+
+          // C) Evaluar disparo de captura automática por detección de objetos
+          if (state.objectScannerEnabled && state.currentObjects.length > 0) {
+            evaluateObjectAutoCapture(state.currentObjects);
+          }
+
+          frameCounter++;
+        }
+
+        state.detectionLoopId = requestAnimationFrame(detectFrame);
+      }
+
+      detectFrame();
+    }
+
+    /**
+     * Evalúa si debe tomar captura automática al detectar objetos nuevos o tras enfriamiento
+     */
+    function evaluateObjectAutoCapture(objects) {
+      const now = Date.now();
+      const translatedNames = [...new Set(objects.map(o => translateObjectClass(o.class)))].sort();
+      const signature = translatedNames.join(', ');
+
+      const isNewSignature = signature !== state.lastDetectedObjectSignature;
+      const cooldownPassed = (now - state.lastObjectCaptureTime) >= OBJECT_CAPTURE_COOLDOWN;
+
+      // Captura si aparece un objeto/combinación nueva (con mínimo 1.5s de respiro) o tras el enfriamiento de 3.5s
+      if ((isNewSignature && (now - state.lastObjectCaptureTime) >= 1500) || cooldownPassed) {
+        state.lastObjectCaptureTime = now;
+        state.lastDetectedObjectSignature = signature;
+        captureSnapshot({
+          type: 'object',
+          detectedObjects: translatedNames
+        });
+      }
+    }
+
+    /**
+     * Dibuja cuadros delimitadores tácticos estilo CCTV alrededor de rostros y objetos
+     */
+    function drawTacticalDetections(faceDetections, objectDetections = []) {
+      const ctx = dom.canvas.getContext('2d');
+      ctx.clearRect(0, 0, dom.canvas.width, dom.canvas.height);
+
+      // 1. DIBUJAR OBJETOS DETECTADOS (Color Cian Eléctrico para diferenciarlos de los rostros)
+      objectDetections.forEach((obj) => {
+        const [x, y, width, height] = obj.bbox;
+        const labelEs = translateObjectClass(obj.class);
+        const confidence = Math.round(obj.score * 100);
+
+        // Relleno sutil cian
+        ctx.fillStyle = 'rgba(6, 182, 212, 0.08)';
+        ctx.fillRect(x, y, width, height);
+
+        // Borde discontinuo táctico
+        ctx.save();
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = '#06b6d4';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x, y, width, height);
+        ctx.restore();
+
+        // Etiqueta superior del objeto
+        const objLabel = `OBJ: ${labelEs} • ${confidence}%`;
+        ctx.font = 'bold 12px "JetBrains Mono", monospace';
+        const textW = ctx.measureText(objLabel).width + 12;
+        const labelH = 20;
+        const labelY = y - labelH - 3 < 0 ? y + 3 : y - labelH - 3;
+
+        ctx.fillStyle = '#06b6d4';
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(x, labelY, textW, labelH, 4);
+        } else {
+          ctx.rect(x, labelY, textW, labelH);
+        }
+        ctx.fill();
+
+        ctx.fillStyle = '#090d16';
+        ctx.fillText(objLabel, x + 6, labelY + 14);
+      });
+
+      // 2. DIBUJAR ROSTROS DETECTADOS (Verde Esmeralda o Ámbar si > 2 personas)
+      const isMultiAlert = faceDetections.length > 2;
+      const primaryColor = isMultiAlert ? '#f59e0b' : '#10b981';
+      const bgFill = isMultiAlert ? 'rgba(245, 158, 11, 0.12)' : 'rgba(16, 185, 129, 0.10)';
+
+      faceDetections.forEach((det, index) => {
+        const { x, y, width, height } = det.box;
+        const confidence = Math.round(det.score * 100);
+        const cornerLen = Math.min(width, height) * 0.24;
+
+        // Sombreado interior sutil del rostro
+        ctx.fillStyle = bgFill;
+        ctx.fillRect(x, y, width, height);
+
+        // Borde fino completo
+        ctx.strokeStyle = isMultiAlert ? 'rgba(245, 158, 11, 0.4)' : 'rgba(16, 185, 129, 0.35)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x, y, width, height);
+
+        // Esquinas reforzadas estilo mira táctica
+        ctx.strokeStyle = primaryColor;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(x, y + cornerLen);
+        ctx.lineTo(x, y);
+        ctx.lineTo(x + cornerLen, y);
+        ctx.moveTo(x + width - cornerLen, y);
+        ctx.lineTo(x + width, y);
+        ctx.lineTo(x + width, y + cornerLen);
+        ctx.moveTo(x + width, y + height - cornerLen);
+        ctx.lineTo(x + width, y + height);
+        ctx.lineTo(x + width - cornerLen, y + height);
+        ctx.moveTo(x + cornerLen, y + height);
+        ctx.lineTo(x, y + height);
+        ctx.lineTo(x, y + height - cornerLen);
+        ctx.stroke();
+
+        // Etiqueta superior: SUJETO #N | XX%
+        const labelText = `SUJETO #${index + 1} • ${confidence}%`;
+        ctx.font = 'bold 13px "JetBrains Mono", monospace';
+        const textMetrics = ctx.measureText(labelText);
+        const labelW = textMetrics.width + 14;
+        const labelH = 22;
+        const labelY = y - labelH - 4 < 0 ? y + 4 : y - labelH - 4;
+
+        ctx.fillStyle = primaryColor;
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(x, labelY, labelW, labelH, 4);
+        } else {
+          ctx.rect(x, labelY, labelW, labelH);
+        }
+        ctx.fill();
+
+        ctx.fillStyle = '#090d16';
+        ctx.fillText(labelText, x + 7, labelY + 15);
+      });
+    }
+
+    /**
+     * Actualiza contadores en pantalla y activa alertas cuando hay más de 2 personas
+     */
+    function updateFaceMetrics(count) {
+      state.currentFaceCount = count;
+      dom.liveFaceCount.textContent = count;
+
+      if (count > state.peakFaceCount) {
+        state.peakFaceCount = count;
+        dom.peakFaceCount.textContent = count;
+      }
+
+      if (count === 0) {
+        dom.faceStatusLabel.textContent = state.isRunning ? 'Área despejada' : 'Sin detección';
+        dom.faceStatusLabel.className = 'text-xs font-medium text-slate-500';
+        dom.faceCounterCard.className = 'bg-slate-900 border border-slate-800 rounded-2xl p-4 flex items-center justify-between transition-colors';
+        dom.faceCounterIconBg.className = 'w-12 h-12 rounded-xl bg-slate-800 flex items-center justify-center text-slate-400';
+        dom.multiPersonAlert.classList.add('hidden');
+      } else if (count <= 2) {
+        dom.faceStatusLabel.textContent = count === 1 ? '1 rostro enmarcado' : '2 rostros enmarcados';
+        dom.faceStatusLabel.className = 'text-xs font-semibold text-emerald-400';
+        dom.faceCounterCard.className = 'bg-slate-900 border border-emerald-500/40 rounded-2xl p-4 flex items-center justify-between transition-colors';
+        dom.faceCounterIconBg.className = 'w-12 h-12 rounded-xl bg-emerald-500/15 flex items-center justify-center text-emerald-400';
+        dom.multiPersonAlert.classList.add('hidden');
+      } else {
+        dom.faceStatusLabel.textContent = `¡${count} rostros enmarcados!`;
+        dom.faceStatusLabel.className = 'text-xs font-bold text-amber-400';
+        dom.faceCounterCard.className = 'bg-amber-950/30 border border-amber-500/60 rounded-2xl p-4 flex items-center justify-between transition-colors';
+        dom.faceCounterIconBg.className = 'w-12 h-12 rounded-xl bg-amber-500/20 flex items-center justify-center text-amber-400';
+        dom.multiPersonAlert.classList.remove('hidden');
+      }
+    }
+
+    /**
+     * 4. TEMPORIZADOR DE CAPTURA AUTOMÁTICA CADA 15 SEGUNDOS
+     */
+    function startAutoCaptureTimer() {
+      state.secondsElapsed = 0;
+      updateTimerUI();
+
+      state.timerIntervalId = setInterval(() => {
+        if (!state.isRunning) return;
+
+        if (state.currentFaceCount > 0) {
+          state.secondsElapsed++;
+          updateTimerUI();
+
+          if (state.secondsElapsed >= CAPTURE_INTERVAL_SEC) {
+            captureSnapshot({ type: 'auto-face' });
+            state.secondsElapsed = 0;
+          }
+        } else {
+          if (state.secondsElapsed !== 0) {
+            state.secondsElapsed = 0;
+            updateTimerUI();
+          }
+          dom.timerHelperText.textContent = 'En pausa: sin rostros en encuadre';
+        }
+      }, 1000);
+    }
+
+    function updateTimerUI() {
+      const remaining = Math.max(0, CAPTURE_INTERVAL_SEC - state.secondsElapsed);
+      const percentage = (state.secondsElapsed / CAPTURE_INTERVAL_SEC) * 100;
+
+      dom.timerCountdownText.textContent = `${remaining}s`;
+      dom.timerProgressBar.style.width = `${percentage}%`;
+
+      if (state.currentFaceCount > 0) {
+        dom.timerHelperText.textContent = `Capturando evidencia en ${remaining}s...`;
+      }
+    }
+
+    function resetTimerUI() {
+      state.secondsElapsed = 0;
+      dom.timerCountdownText.textContent = `${CAPTURE_INTERVAL_SEC}s`;
+      dom.timerProgressBar.style.width = '0%';
+      dom.timerHelperText.textContent = 'Esperando rostro activo...';
+    }
+
+    /**
+     * 5. CAPTURA DE FRAME + MARCA DE AGUA + COLA CIRCULAR (FIFO) DE 10 SLOTS
+     * @param {Object} options - { type: 'auto-face' | 'manual' | 'object', detectedObjects?: string[] }
+     */
+    function captureSnapshot(options = { type: 'auto-face' }) {
+      if (!state.isRunning || dom.video.readyState !== 4) return;
+
+      const captureType = typeof options === 'boolean' 
+        ? (options ? 'manual' : 'auto-face') 
+        : (options.type || 'auto-face');
+      const detectedObjects = options.detectedObjects || [];
+
+      // Efecto visual de flash en cámara
+      dom.captureFlash.classList.remove('opacity-0');
+      dom.captureFlash.classList.add('opacity-70');
+      setTimeout(() => {
+        dom.captureFlash.classList.remove('opacity-70');
+        dom.captureFlash.classList.add('opacity-0');
+      }, 180);
+
+      // Crear canvas compuesto (Video + Recuadros de Detección + Marca de Agua CCTV)
+      const snapCanvas = document.createElement('canvas');
+      snapCanvas.width = dom.video.videoWidth;
+      snapCanvas.height = dom.video.videoHeight;
+      const ctx = snapCanvas.getContext('2d');
+
+      // 1. Dibujar imagen del video
+      ctx.drawImage(dom.video, 0, 0, snapCanvas.width, snapCanvas.height);
+      // 2. Superponer los cuadros delimitadores dibujados en overlayCanvas
+      ctx.drawImage(dom.canvas, 0, 0, snapCanvas.width, snapCanvas.height);
+
+      // 3. Añadir barra superior de marca de agua forense
+      const now = new Date();
+      const timeStr = now.toLocaleTimeString('es-MX', { hour12: false });
+      const dateStr = now.toLocaleDateString('es-MX');
+      const faceCount = state.currentFaceCount;
+
+      ctx.fillStyle = 'rgba(9, 13, 22, 0.85)';
+      ctx.fillRect(0, 0, snapCanvas.width, 36);
+
+      ctx.font = 'bold 14px "JetBrains Mono", monospace';
+      ctx.fillStyle = captureType === 'object' ? '#06b6d4' : '#10b981';
+      ctx.fillText(`SENTINEL-AI CCTV // ${dateStr} ${timeStr}`, 14, 23);
+
+      let rightBadgeText = `SUJETOS: ${faceCount} [AUTO-15S]`;
+      if (captureType === 'manual') {
+        rightBadgeText = `SUJETOS: ${faceCount} [MANUAL]`;
+      } else if (captureType === 'object') {
+        rightBadgeText = `OBJETO: ${detectedObjects.join(', ').toUpperCase()}`;
+      }
+
+      const countWidth = ctx.measureText(rightBadgeText).width;
+      ctx.fillStyle = captureType === 'object' ? '#22d3ee' : (faceCount > 2 ? '#f59e0b' : '#e2e8f0');
+      ctx.fillText(rightBadgeText, snapCanvas.width - countWidth - 14, 23);
+
+      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
+      state.totalCapturesTaken++;
+
+      const captureItem = {
+        id: state.totalCapturesTaken,
+        image: dataUrl,
+        timestamp: timeStr,
+        date: dateStr,
+        faceCount: faceCount,
+        captureType: captureType,
+        detectedObjects: detectedObjects
+      };
+
+      // LÓGICA FIFO (First-In, First-Out): Máximo 10 capturas
+      const wasRecycled = state.captures.length >= MAX_CAPTURES;
+      if (wasRecycled) {
+        state.captures.pop();
+      }
+      state.captures.unshift(captureItem);
+
+      renderCapturesList(wasRecycled);
+
+      if (captureType === 'manual') {
+        showToast(`Captura manual #${captureItem.id} guardada (${faceCount} personas).`, 'info');
+      } else if (captureType === 'object') {
+        showToast(`Objeto detectado: ${detectedObjects.join(', ')} • Evidencia #${captureItem.id} guardada.`, 'info');
+      }
+    }
+
+    /**
+     * Renderiza el listado lateral de las 10 capturas reciclables con etiquetas diferenciadas
+     */
+    function renderCapturesList(wasRecycled = false) {
+      dom.bufferCounterBadge.textContent = `${state.captures.length} / ${MAX_CAPTURES}`;
+      dom.totalCapturedCount.textContent = state.totalCapturesTaken;
+
+      if (state.captures.length >= MAX_CAPTURES) {
+        dom.recycleStatusText.textContent = 'Buffer lleno • Reciclando antiguas';
+        dom.recycleStatusText.className = 'text-amber-400 font-semibold';
+      } else {
+        dom.recycleStatusText.textContent = `${MAX_CAPTURES - state.captures.length} slots disponibles`;
+        dom.recycleStatusText.className = 'text-slate-400';
+      }
+
+      if (state.captures.length === 0) {
+        dom.capturesList.innerHTML = '';
+        dom.capturesList.appendChild(dom.emptyCapturesState);
+        dom.emptyCapturesState.classList.remove('hidden');
+        return;
+      }
+
+      dom.capturesList.innerHTML = '';
+
+      state.captures.forEach((item, idx) => {
+        const isNewest = idx === 0;
+        const isObjectCapture = item.captureType === 'object';
+        const isAlert = item.faceCount > 2;
+
+        // Estilo de tarjeta según tipo de evidencia (Objeto Cian vs Facial Esmeralda)
+        let cardBorderClass = 'bg-slate-950/70 border-slate-800/90 hover:border-slate-600 hover:bg-slate-900';
+        if (isNewest) {
+          cardBorderClass = isObjectCapture
+            ? 'bg-cyan-950/30 border-cyan-500/60 shadow-md shadow-cyan-950/30'
+            : 'bg-emerald-950/25 border-emerald-500/60 shadow-md shadow-emerald-950/30';
+        }
+
+        // Etiqueta de origen de captura
+        let sourceBadge = `<span class="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">Facial 15s</span>`;
+        if (item.captureType === 'manual') {
+          sourceBadge = `<span class="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">Manual</span>`;
+        } else if (isObjectCapture) {
+          sourceBadge = `<span class="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">Objeto IA</span>`;
+        }
+
+        // Línea inferior descriptiva (Objetos detectados o conteo de personas)
+        const detailLine = isObjectCapture
+          ? `<span class="inline-flex items-center gap-1 text-xs font-mono font-semibold text-cyan-300 truncate max-w-[180px]" title="${item.detectedObjects.join(', ')}">
+               <i data-lucide="box" class="w-3.5 h-3.5 shrink-0"></i>
+               ${item.detectedObjects.join(', ')}
+             </span>`
+          : `<span class="inline-flex items-center gap-1 text-xs font-mono font-semibold ${isAlert ? 'text-amber-400' : 'text-emerald-400'}">
+               <i data-lucide="${isAlert ? 'alert-triangle' : 'user-check'}" class="w-3.5 h-3.5"></i>
+               ${item.faceCount} ${item.faceCount === 1 ? 'persona' : 'personas'}
+             </span>`;
+
+        const card = document.createElement('div');
+        card.className = `group relative flex items-center gap-3 p-2.5 rounded-xl border transition-all cursor-pointer ${cardBorderClass}`;
+
+        card.innerHTML = `
+          <!-- Miniatura -->
+          <div class="relative w-24 h-16 rounded-lg overflow-hidden bg-black shrink-0 border border-slate-800">
+            <img src="${item.image}" alt="Captura #${item.id}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300">
+            <span class="absolute bottom-1 left-1 px-1.5 py-0.2 rounded bg-slate-950/85 font-mono text-[10px] font-bold text-slate-200">
+              #${idx + 1}
+            </span>
+          </div>
+
+          <!-- Metadatos -->
+          <div class="flex-1 min-w-0">
+            <div class="flex items-center justify-between gap-1">
+              <span class="font-mono text-xs font-bold text-slate-200 truncate">
+                REGISTRO #${String(item.id).padStart(3, '0')}
+              </span>
+              ${isNewest ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold ${isObjectCapture ? 'bg-cyan-400' : 'bg-emerald-500'} text-slate-950 uppercase">NUEVA</span>` : ''}
+            </div>
+
+            <div class="flex items-center gap-1.5 mt-1 text-xs font-mono text-slate-400">
+              <span class="flex items-center gap-1">
+                <i data-lucide="clock" class="w-3 h-3 text-slate-500"></i>
+                ${item.timestamp}
+              </span>
+              ${sourceBadge}
+            </div>
+
+            <div class="mt-1.5 flex items-center justify-between gap-1">
+              ${detailLine}
+              <span class="text-[11px] text-sky-400 opacity-0 group-hover:opacity-100 transition-opacity font-medium shrink-0">
+                Ampliar →
+              </span>
+            </div>
+          </div>
+        `;
+
+        card.addEventListener('click', () => openCaptureModal(item, idx + 1));
+        dom.capturesList.appendChild(card);
+      });
+
+      if (window.lucide) {
+        window.lucide.createIcons({ root: dom.capturesList });
+      }
+    }
+
+    /**
+     * MODAL DE INSPECCIÓN Y DESCARGA DE EVIDENCIA
+     */
+    function openCaptureModal(item, slotNumber) {
+      const isObject = item.captureType === 'object';
+      dom.modalSlotBadge.textContent = `SLOT #${slotNumber} • REGISTRO #${String(item.id).padStart(3, '0')}`;
+      dom.modalSlotBadge.className = isObject
+        ? 'font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+        : 'font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+
+      let typeDesc = 'Automática Facial cada 15s';
+      if (item.captureType === 'manual') typeDesc = 'Disparo Manual';
+      if (isObject) typeDesc = 'Detección de Objeto (COCO-SSD)';
+
+      dom.modalTitle.textContent = `Captura de Seguridad (${typeDesc})`;
+      dom.modalSubtitle.textContent = `Fecha: ${item.date} | Hora exacta: ${item.timestamp}`;
+      dom.modalImage.src = item.image;
+
+      const objectMeta = isObject 
+        ? ` • Objetos detectados: <strong class="text-cyan-300">${item.detectedObjects.join(', ')}</strong>` 
+        : '';
+      dom.modalMetaInfo.innerHTML = `Sujetos en encuadre: <strong class="${item.faceCount > 2 ? 'text-amber-400' : 'text-emerald-400'}">${item.faceCount} ${item.faceCount === 1 ? 'persona' : 'personas'}</strong>${objectMeta}`;
+      
+      const safeTime = item.timestamp.replace(/:/g, '-');
+      dom.btnDownloadImage.href = item.image;
+      dom.btnDownloadImage.download = `SENTINEL_${isObject ? 'OBJ' : 'CAP'}_${item.id}_${safeTime}.jpg`;
+
+      dom.imageModal.classList.remove('hidden');
+      dom.imageModal.classList.add('flex');
+    }
+
+    function closeCaptureModal() {
+      dom.imageModal.classList.add('hidden');
+      dom.imageModal.classList.remove('flex');
+    }
+
+    /**
+     * ASIGNACIÓN DE EVENTOS
+     */
+    dom.btnStart.addEventListener('click', startSurveillance);
+    dom.btnStop.addEventListener('click', stopSurveillance);
+    dom.btnManualCapture.addEventListener('click', () => captureSnapshot({ type: 'manual' }));
+    dom.btnToggleObjectScanner.addEventListener('click', toggleObjectScanner);
+    
+    dom.cameraSelect.addEventListener('change', () => {
+      if (state.isRunning) {
+        stopSurveillance();
+        setTimeout(startSurveillance, 250);
+      }
+    });
+
+    dom.btnClearHistory.addEventListener('click', () => {
+      if (state.captures.length === 0) return;
+      state.captures = [];
+      renderCapturesList(false);
+      showToast('Historial de capturas vaciado.', 'info');
+    });
+
+    dom.btnCloseModal.addEventListener('click', closeCaptureModal);
+    dom.imageModal.addEventListener('click', (e) => {
+      if (e.target === dom.imageModal) closeCaptureModal();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !dom.imageModal.classList.contains('hidden')) {
+        closeCaptureModal();
+      }
+    });
+
+    // Arrancar carga de modelos al abrir la aplicación
+    window.addEventListener('DOMContentLoaded', initFaceModels);
+  </script>
+</body>
+</html>
